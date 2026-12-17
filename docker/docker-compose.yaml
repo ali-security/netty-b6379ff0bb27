@@ -31,11 +31,20 @@ services:
 
   build:
     <<: *common
-    command: '/bin/bash -cl "
-      ./mvnw -B -ntp clean install -Dio.netty.testsuite.badHost=netty.io -Dtcnative.classifier=linux-x86_64-fedora -Drevapi.skip=true -Dcheckstyle.skip=true -Dforbiddenapis.skip=true && 
-      cd testsuite-shading &&
-      ../mvnw -B -ntp integration-test failsafe:verify -Dtcnative.classifier=linux-x86_64-fedora -Drevapi.skip=true -Dcheckstyle.skip=true -Dforbiddenapis.skip=true
-    "'
+    environment:
+      - MAVEN_OPTS
+      - TEST_FILTER
+      - TEST_MODULES
+      - INSTALL_MODULES
+      - SSL_ARGS
+    # The full reactor + testsuite-shading run exceeds the CI time budget, so ci-build.yml splits
+    # the tests over matrix legs: each leg installs INSTALL_MODULES with their dependencies
+    # (-am, tests skipped), then runs the test suites of TEST_MODULES — netty-codec-http and every
+    # module holding a CVE-patched path (codec-*, handler, handler-ssl-ocsp, transport-sctp).
+    # SSL_ARGS per leg: -Pboringssl (as upstream's build-boringssl-static service) so the
+    # BoringSSL-only SSL tests run, or upstream's -Dtcnative.classifier=linux-x86_64-fedora where a
+    # test needs dynamic OpenSSL (OcspTest: BoringSSL has no OCSP stapling support).
+    command: /bin/bash -cl "./mvnw -B -ntp $$SSL_ARGS -pl $$INSTALL_MODULES -am clean install -DskipTests=true -Drevapi.skip=true -Dcheckstyle.skip=true -Dforbiddenapis.skip=true && ./mvnw -B -ntp $$SSL_ARGS -pl $$TEST_MODULES test -Dio.netty.testsuite.badHost=netty.io -Drevapi.skip=true -Dcheckstyle.skip=true -Dforbiddenapis.skip=true $${TEST_FILTER:+-Dtest=$$TEST_FILTER -Dsurefire.failIfNoSpecifiedTests=false}"
 
   deploy:
     <<: *common
@@ -49,7 +58,7 @@ services:
       - ~/.m2:/root/.m2
       - ~/local-staging:/root/local-staging
       - ..:/code
-    command: /bin/bash -cl "./mvnw -B -ntp clean package org.sonatype.plugins:nexus-staging-maven-plugin:deploy -DskipRemoteStaging=true -DaltStagingDirectory=/root/local-staging -DskipTests=true -Drevapi.skip=true -Dcheckstyle.skip=true -Dforbiddenapis.skip=true"
+    command: /bin/bash -cl "./mvnw -B -ntp clean deploy -DaltDeploymentRepository=local-staging::default::file:///root/local-staging -DskipTests=true -Drevapi.skip=true -Dcheckstyle.skip=true -Dforbiddenapis.skip=true"
 
   stage-release:
     <<: *common

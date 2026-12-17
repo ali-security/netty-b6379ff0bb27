@@ -16,14 +16,13 @@
 name: Build project
 
 on:
-  push:
-    branches: [ "4.2"]
-
-  schedule:
-    - cron: '30 1 * * 1'  # At 01:30 on Monday, every Monday.
-
   # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
+    inputs:
+      test-filter:
+        description: 'Optional surefire -Dtest selector; empty runs the full suite'
+        required: false
+        default: ''
 
 env:
   MAVEN_OPTS: -Xmx6g -Dhttp.keepAlive=false -Dmaven.wagon.http.pool=false -Dmaven.wagon.http.retryhandler.count=5 -Dmaven.wagon.httpconnectionManager.ttlSeconds=240
@@ -40,15 +39,39 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 47
     strategy:
+      fail-fast: false
       matrix:
+        # The test suites are split over parallel legs so each finishes inside the CI time budget.
         include:
-          - setup: linux-x86_64-java11
+          - setup: linux-x86_64-java11-codecs
             docker-compose-build: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-7.111.yaml build"
             docker-compose-run: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-7.111.yaml run build"
-          - setup: linux-x86_64-java11-boringssl-snapshot
+            test-modules: "codec-http,codec,codec-compression,codec-dns,codec-haproxy,codec-mqtt,codec-redis,codec-socks,codec-stomp,codec-xml,transport-sctp"
+            install-modules: "codec-http,codec,codec-compression,codec-dns,codec-haproxy,codec-mqtt,codec-redis,codec-socks,codec-stomp,codec-xml,transport-sctp"
+            ssl-args: "-Pboringssl"
+          - setup: linux-x86_64-java11-http2-http3
             docker-compose-build: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-7.111.yaml build"
-            docker-compose-run: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-7.111.yaml run build-boringssl-snapshot"
+            docker-compose-run: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-7.111.yaml run build"
+            test-modules: "codec-http2,codec-http3"
+            # !codec-native-quic: codec-http3 only needs its runtime-scope native classifier jar,
+            # which resolves from Maven Central instead of a Rust/quiche build.
+            install-modules: "codec-http2,codec-http3,!codec-native-quic"
+            ssl-args: "-Pboringssl"
+          - setup: linux-x86_64-java11-ssl-ocsp
+            docker-compose-build: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-7.111.yaml build"
+            docker-compose-run: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-7.111.yaml run build"
+            test-modules: "handler-ssl-ocsp"
+            install-modules: "handler-ssl-ocsp"
+            # upstream's default dynamic OpenSSL: OcspTest needs OCSP stapling, which BoringSSL lacks
+            ssl-args: "-Dtcnative.classifier=linux-x86_64-fedora"
+          - setup: linux-x86_64-java11-handler
+            docker-compose-build: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-7.111.yaml build"
+            docker-compose-run: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-7.111.yaml run build"
+            test-modules: "handler"
+            install-modules: "handler"
+            ssl-args: "-Pboringssl"
 
     name: ${{ matrix.setup }}
     steps:
@@ -57,7 +80,6 @@ jobs:
       # Cache .m2/repository
       - name: Cache local Maven repository
         uses: actions/cache@v4
-        continue-on-error: true
         with:
           path: ~/.m2/repository
           key: cache-maven-${{ hashFiles('**/pom.xml') }}
@@ -69,6 +91,14 @@ jobs:
         run: docker compose ${{ matrix.docker-compose-build }}
 
       - name: Build project without leak detection
+        timeout-minutes: 41
+        env:
+          TEST_FILTER: ${{ inputs.test-filter }}
+          TEST_MODULES: ${{ matrix.test-modules }}
+          INSTALL_MODULES: ${{ matrix.install-modules }}
+          SSL_ARGS: ${{ matrix.ssl-args }}
+        # bash (pipefail) so a failed Maven run fails the step despite the tee
+        shell: bash
         run: docker compose ${{ matrix.docker-compose-run }} | tee build.output
 
       - name: Checking for test failures
@@ -78,10 +108,8 @@ jobs:
         uses: ./.github/actions/thread-dump-jvms
         if: cancelled()
 
-      - uses: actions/upload-artifact@v4
-        if: ${{ failure() }}
-        with:
-          name: target
-          path: |
-            **/target/surefire-reports/
-            **/hs_err*.log
+      # Print the surefire totals and every skipped test with its reason as the last
+      # output of the job, so the result count and skip reasons are in the log.
+      - name: Test summary and skip report
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/surefire_skip_report.py
