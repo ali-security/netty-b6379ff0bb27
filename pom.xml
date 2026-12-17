@@ -1355,6 +1355,15 @@
                   <newValue>7</newValue>
                   <justification>SETTINGS_ENABLE_CONNECT_PROTOCOL was added to the standard HTTP/2 settings.</justification>
                 </item>
+                <item>
+                  <ignore>true</ignore>
+                  <code>java.method.finalMethodAddedToNonFinalClass</code>
+                  <classQualifiedName>io.netty.handler.codec.http.HttpObjectDecoder</classQualifiedName>
+                  <justification>HttpObjectDecoder.clearContentLength() is intentionally final so that subclasses
+                   overriding handleTransferEncodingChunkedWithContentLength(HttpMessage) cannot weaken the RFC 9112
+                   Transfer-Encoding handling.
+                  </justification>
+                </item>
               </differences>
             </revapi.differences>
           </analysisConfiguration>
